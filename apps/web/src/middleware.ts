@@ -157,6 +157,29 @@ const loadConfigTheme = async (
  */
 export const onRequest = defineMiddleware(async (context, next) => {
   const url = new URL(context.request.url);
+
+  // 深层仓库文件路径是无限深的爬虫陷阱：爬虫会顺着目录树一直往下爬，
+  // 每个冷路径都要读 config、打 GitHub GraphQL、跑 Markdown/Shiki。
+  // 这里在任何缓存/配置/主题逻辑之前直接 302 到 GitHub，只保留
+  // `/[user]/repo/[repo]` 的 README 页和 `/[user]/repos`。
+  const deepRepo = /^\/([^/]+)\/repo\/([^/]+)\/(.+)$/.exec(url.pathname);
+
+  if (
+    deepRepo &&
+    (context.request.method === 'GET' || context.request.method === 'HEAD')
+  ) {
+    const [, user, repo, filePath] = deepRepo;
+    // Response.redirect() 的 headers 是 immutable，不能直接 set。
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: `https://github.com/${user}/${repo}/blob/HEAD/${filePath}`,
+        'cache-control': 'public, max-age=3600',
+        'x-robots-tag': 'noindex, nofollow',
+      },
+    });
+  }
+
   const isPreview = isPreviewRequest(
     context.request,
     url,

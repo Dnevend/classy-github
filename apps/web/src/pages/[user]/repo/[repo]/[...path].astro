@@ -16,6 +16,9 @@ import { resolveTheme } from '../../../../themes';
 
 export const prerender = false;
 
+/** 代码文件超过这个大小就跳 GitHub，避免在 Worker 里做无意义的大文件渲染。 */
+const MAX_CODE_BYTES = 64 * 1024;
+
 const user = Astro.params.user as string;
 const repoName = Astro.params.repo as string;
 const filePath = (Astro.params.path ?? '').replace(/^\/+|\/+$/g, '');
@@ -89,8 +92,19 @@ const looksText = Boolean(
 );
 const previewable = Boolean(isImage || (file && looksText));
 
-// 二进制 / 超过 1MB 的文件不站内渲染，直接去 GitHub
+// 二进制 / 超大文件不站内渲染，直接去 GitHub
 if (file && !previewable) {
+  return Astro.redirect(file.htmlUrl, 302);
+}
+
+// 代码文件不再走 Shiki：大文件高亮是 CPU 大头，超过上限直接交给 GitHub。
+if (
+  file &&
+  !isImage &&
+  !isMarkdown &&
+  file.source !== undefined &&
+  file.size > MAX_CODE_BYTES
+) {
   return Astro.redirect(file.htmlUrl, 302);
 }
 
@@ -133,13 +147,8 @@ const languageFor = (path: string) => {
   return LANGUAGE_BY_EXT[ext] ?? 'text';
 };
 
-const longestBacktickRun = (source: string) => {
-  let longest = 0;
-  for (const match of source.matchAll(/`+/g)) {
-    longest = Math.max(longest, match[0].length);
-  }
-  return longest;
-};
+const escapeHtml = (value: string) =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const escapeAttr = (value: string) =>
   value
@@ -165,10 +174,11 @@ if (file) {
         colorScheme: themeColorScheme(themeName),
       });
     } else {
-      const fence = '`'.repeat(Math.max(4, longestBacktickRun(file.source) + 1));
-      bodyHtml = await renderMarkdown(
-        `${fence}${languageFor(file.path)}\n${file.source}\n${fence}`
-      );
+      // 代码文件直接输出 <pre><code>，不跑 Shiki。Markdown 文件仍走
+      // renderMarkdown，保留 README 里的代码高亮。
+      bodyHtml = `<pre><code class="language-${languageFor(
+        file.path
+      )}">${escapeHtml(file.source)}</code></pre>`;
     }
   }
 }
